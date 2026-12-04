@@ -59,6 +59,46 @@ The browser reads its own rows straight from Supabase (row-level security on eve
 
 ---
 
+## How a payment is processed
+
+1. **Find.** One Gmail search (`BANK_QUERY` in `backend/tasks.py`, shown word for word to users on the Your data page) lists bank-alert messages since the last sync minus one hour. The overlap is safe because every message id is unique. Pages hold 100 ids, up to 50 pages per sync.
+2. **Download.** Four messages at a time (eight hit Gmail's per-minute quota), up to 3 attempts per request, longer waits on a rate limit. Messages that still fail are kept (up to 500 ids) and retried on the next sync.
+3. **Parse.** `gmail_parser.py` is pure functions over the alert text. It keeps debits only. Credits, refunds, reversals, OTPs and declined payments are skipped, never stored.
+4. **Clean.** `clean_merchant()` strips the UPI wrapper (`VPA`, the `@handle`, payment-gateway names) and applies an ordered table of merchant rules. Dates are stored in India time.
+5. **Identify.** `merchant_key` is the UPI payee id when there is one, else the normalised name. `merchant_identity.py` is the only place that decides it, and a SQL mirror (`merchant_key_of()`) must give the same answer; the same test cases are asserted in Python and in SQL. A flag marks payees that look like people.
+6. **Categorise.** The order is fixed: your rule, then the shared directory, then the model. A payment settled by a rule or the directory never reaches the model. Below 50% confidence the row is stored as uncategorised (`category` empty), not as the word "Other", and is not predicted again.
+
+Every stage is a work queue over rows whose "done" marker is empty, writes the next layer in one request, then marks the batch. Re-running the pipeline is therefore safe, and a changed cleaning rule does not silently rewrite old rows.
+
+### The 13 categories
+
+One list is shared by the model, the training data, the golden set, the frontend picker and the `correct_category()` SQL function (`Other` is the thirteenth). Changing it means changing all five places and retraining.
+
+---
+
+## Data model
+
+Supabase Postgres, schema in `supabase/migrations/`. Row-level security is on for every table.
+
+| Table or view | Holds | Browser access |
+|---------------|-------|----------------|
+| `transactions` | Raw parsed alerts, unique per Gmail message id | none |
+| `bronze_transactions` | Deduplicated by a SHA-256 fingerprint of user and message id | none |
+| `silver_transactions` | Cleaned name, `merchant_key`, person flag, category | read own rows |
+| `gold_monthly_summary` | View over silver: monthly totals per category (`security_invoker`) | read own rows |
+| `user_merchant_rules` | One user's rule per `merchant_key` | via `delete_merchant_rule()` only |
+| `category_feedback` | Log of each correction | none |
+| `merchant_directory` | Shared merchant to category map (3+ users, 80%+ agreement, never people) | none |
+| `gmail_sync`, `sync_jobs` | Sync cursor, history window, reconnect flag; one row per sync | read own rows |
+| `gmail_credentials` | Access token and Fernet-encrypted refresh token | none |
+| `oauth_states` | One-time OAuth `state` values, 10-minute expiry | none |
+| `app_events` | First-party usage events | write via `log_event()` only |
+| `model_registry` | Model version records | none |
+
+The browser's only writes are three Postgres functions: `correct_category()`, `delete_merchant_rule()` and `log_event()`. Each runs as the signed-in user. Everything else is written by the backend with the service-role key.
+
+---
+
 ## Categorisation
 
 ### Your corrections are rules
@@ -83,6 +123,39 @@ The trained model files are **not in this repository**: their vocabulary holds r
 
 ---
 
+## Security and Privacy
+
+- **Row-level security everywhere.** Tables are revoked from the public roles and granted back one by one. `supabase/tests/security_test.sql` runs on a throwaway Postgres in CI.
+- **Gmail access is read-only** (`gmail.readonly`) and only bank-alert messages are searched. Refresh tokens are encrypted with Fernet (`TOKEN_ENCRYPTION_KEY`) and live in a table the browser cannot read.
+- **OAuth uses a one-time `state`**, created on an authenticated request and consumed in the callback, so no login token travels in a URL.
+- **One module reads the environment** (`config.py`). The API refuses to start with a missing secret. Secrets and `.env` files are never committed.
+- **CORS allows one origin** (`FRONTEND_URL`), no cookies. `/cron/*` needs the `X-Cron-Secret` header.
+- **Browser hardening.** The frontend ships a Content-Security-Policy, `X-Frame-Options`, `nosniff`, `Referrer-Policy` and `Permissions-Policy`.
+- **No shared learning from one person's clicks.** A correction is that user's rule only. The shared model sees only directory merchants confirmed by several users, with at most 20 rows per merchant, and never payments to people.
+- **The trained model is private.** Its vocabulary holds real payee names, so it lives in a private bucket, not in git.
+- **Usage events** (`app_events`) come from a fixed allow-list of 11 names, carry no merchant names, amounts or email text, are limited to 200 per user per hour with props under 1 KB, and are deleted after 90 days.
+- **Account deletion** (`DELETE /account`) revokes Gmail access and removes the user's rows and auth user.
+- **Backups** are an encrypted database dump, taken daily by GitHub Actions.
+
+---
+
+## Reliability and Rate Limits
+
+| Limit | Value |
+|-------|-------|
+| Manual sync | 1 per user per 10 minutes (429 with `Retry-After`) |
+| Syncs per user at once | 1 (a second request gets 409) |
+| Syncs running at once per API process | `MAX_CONCURRENT_SYNCS` (default 3), others queue |
+| Scheduled sync | 08:00, 14:00 and 23:00 IST; `CRON_MAX_WORKERS` users at once (default 5) |
+| Gmail connect (OAuth start) | 5 per user per 10 minutes |
+| `/health` | 30 per IP per minute |
+| Earlier-month reads | 1 month per press, 12 months back |
+| Stuck sync jobs | failed after 30 minutes by the next scheduled run |
+
+Sync errors shown on the dashboard are fixed, user-readable messages; details stay in server logs.
+
+---
+
 ## Tech Stack
 
 | Layer | Technology |
@@ -91,7 +164,7 @@ The trained model files are **not in this repository**: their vocabulary holds r
 | **Backend API** | FastAPI (Python 3.12), `requests` for Gmail and Google OAuth, Fernet-encrypted refresh tokens |
 | **Database** | Supabase (Postgres) with row-level security; schema in `supabase/migrations/` |
 | **ML** | scikit-learn 1.7.2 (pinned), NumPy, SciPy, joblib. No torch or sentence embeddings |
-| **Hosting** | Backend on Render (Docker web service, `render.yaml`); frontend on Cloudflare Workers (static assets, see Deployment) |
+| **Hosting** | Backend on Render (Docker web service, `render.yaml`); frontend as static assets on Vercel (`frontend/vercel.json`) or Cloudflare Workers, see Deployment |
 | **Automation** | GitHub Actions: CI, scheduled sync (3 times a day), weekly retrain, daily encrypted database backup |
 
 ---
@@ -158,6 +231,13 @@ sh supabase/tests/run_local.sh     # migrations and row-level security on a thro
 cd frontend && npm run lint && npm run build
 ```
 
+### Testing and CI
+
+- **Eight standalone offline test scripts** (`test_*.py`, not pytest) cover the parser, merchant identity, model features, API security, the pipeline, unseen merchants, the demo export and the weekly retrain. They fake the database and Google, and each exits non-zero on failure.
+- **CI** (`.github/workflows/ci.yml`, every push and pull request) runs three jobs: backend (errors-only `ruff`, a templates-only model, the tests under coverage, `pip-audit` on the lockfile), database (migrations and RLS tests) and frontend (`npm ci`, lint, build, `npm audit --omit=dev`).
+- **A model change is judged on one number:** accuracy on the golden set, from the compare run. Scores on training templates or on the ship run (which has seen the golden set) do not count.
+- **Not covered:** there is no end-to-end browser suite, and the offline tests do not exercise a real Supabase project or Gmail.
+
 ---
 
 ## API
@@ -206,8 +286,9 @@ CORS allows only `FRONTEND_URL` (GET, POST, DELETE; no cookies).
 
 ```
 Browser
-  ├─► Cloudflare Workers (static React build, index.html for every path, security headers from public/_headers)
-  │       https://spendstream.yashghogale8850.workers.dev
+  ├─► Static host: Vercel (frontend/vercel.json) or Cloudflare Workers (public/_headers)
+  │       serves the React build, index.html for every path, security headers
+  │       Cloudflare deployment seen 2026-09-29: https://spendstream.yashghogale8850.workers.dev
   ├─► Supabase (auth, row-level-security reads, correct_category())
   └─► Render web service (FastAPI, Docker)  https://spendstream-backend.onrender.com
           ├─► Supabase (service role), Supabase Storage bucket `models`
@@ -216,6 +297,8 @@ GitHub Actions ─► POST /cron/fetch-all (3 times a day), weekly retrain, dail
 ```
 
 **Backend on Render.** `render.yaml` defines one Docker web service (`spendstream-backend`, free plan, Singapore, `backend/Dockerfile` with `backend/` as the build context, health check `/ping`, auto-deploy on commit). The image starts `uvicorn main:app --host 0.0.0.0 --port 8000`; the Dockerfile fixes the port, `render.yaml` sets no `PORT`. Every secret is declared `sync: false` and typed into the Render dashboard. On startup the API downloads the live model from the private `models` bucket. The free plan sleeps when idle; `sync.yml` wakes it through `/health` before each scheduled sync.
+
+**Frontend on Vercel.** `frontend/vercel.json` (added 2026-10-13) rewrites every path to `index.html` (single-page-app routing), sets the same Content-Security-Policy and security headers as `_headers` (`connect-src` lists Supabase and the Render origin), and sets long-lived `Cache-Control` on `/assets/*` and `/fonts/*` and `no-cache` on `/index.html`. Vercel's project settings (framework Vite, root directory `frontend`, build `npm run build`, output `dist`, the `VITE_*` variables) live in the Vercel dashboard, not the repo. The CSP exists in two copies, `vercel.json` and `public/_headers`; change both together, and add any new backend origin to `connect-src` in each. Which host serves the production URL is not recorded in the repo.
 
 **Frontend on Cloudflare Workers.** The site is the Vite build (`npm run build`, output `frontend/dist/`) served as Workers static assets on a `*.workers.dev` URL. `frontend/public/_headers` (copied into `dist/`) sets the Content-Security-Policy (`connect-src` lists the Supabase and Render origins), `X-Frame-Options`, `nosniff`, `Referrer-Policy` and `Permissions-Policy`. The repository holds **no** `wrangler.toml`/`wrangler.jsonc`, so the build and deploy commands, the `VITE_*` build variables and the single-page-app fallback are configured in the Cloudflare dashboard and cannot be read from the repo. Observed on the live site (2026-09-29): the CSP header is served with the Render origin, and `/app/transactions` returns `index.html` with status 200.
 
@@ -234,7 +317,19 @@ GitHub Actions ─► POST /cron/fetch-all (3 times a day), weekly retrain, dail
 - The Gmail scope is restricted and the Google app is unverified, so it is limited to 100 users and shows Google's unverified-app warning.
 - The model is 87.8% accurate on 312 payments from one person's history; payments below 50% confidence stay uncategorised.
 - Sign-up is open (email/password or Google). No end-to-end test suite exists; the offline tests fake the database and Google.
-- `/model-info` and `DELETE /account` have no rate limit.
+- `DELETE /account` has no rate limit.
+
+## Contributing Rules
+
+- **Contracts change together, in one change.** The category list, the model feature code, the `merchant_key` pair (Python and SQL), the table and view columns the frontend reads, the RPC return shapes, the `BANK_QUERY` text shown to users, and the URLs shared by frontend, backend and Google must never be edited in one place only.
+- **Schema changes are new files** in `supabase/migrations/`, never edits to applied ones, with the matching row-level security and an extended `security_test.sql`.
+- **Merchant identity lives in `merchant_identity.py`.** Do not re-implement name cleaning or key rules elsewhere.
+- **Never commit** a `.pkl` model or an `.env` file, and never hand-edit `package-lock.json`.
+- **Never invent data.** A value that is not available is empty (`null`), not a plausible default; the UI shows an empty state.
+- **Docs move with code.** A change to a command, route, env var or category list updates this README in the same change.
+- **Verify before claiming.** Run the tests for the area touched (`sh run_tests.sh`, `sh supabase/tests/run_local.sh`, `npm run lint && npm run build`) and say plainly what could not be run.
+
+---
 
 ---
 
@@ -270,7 +365,8 @@ SpendStream/
 │   │                         # Dashboard, Transactions, Needs review, Rules, Account
 │   ├── components/
 │   └── lib/                  # Supabase client, API helper, data hooks
-├── frontend/public/_headers  # CSP and other headers served by the Cloudflare frontend
+├── frontend/public/_headers  # CSP and other headers for the Cloudflare frontend
+├── frontend/vercel.json      # SPA rewrite, CSP, headers and cache rules for the Vercel frontend
 ├── .github/workflows/        # ci.yml, sync.yml, retrain.yml, backup.yml
 ├── render.yaml               # Render Blueprint for the backend
 └── compose.yaml

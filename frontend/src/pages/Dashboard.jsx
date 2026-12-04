@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router'
 import CategoryBreakdown from '../components/CategoryBreakdown'
 import MonthCard from '../components/MonthCard'
 import { GettingStarted, Welcome } from '../components/Onboarding'
+import PaymentAmount from '../components/PaymentAmount'
 import { ErrorNotice, SkeletonBlock, SkeletonRows } from '../components/States'
 import SyncLine from '../components/SyncLine'
 import { useAuth } from '../lib/auth'
@@ -236,7 +237,7 @@ function Spending({ spending, current, previous, index, onMonth, months, userId 
 
       <div className={styles.side}>
         <MonthTrend months={months} index={index} onMonth={onMonth} />
-        <LargestPayments userId={userId} month={month} />
+        <LargestPayments userId={userId} month={month} onSpendingSaved={spending.reload} />
       </div>
     </div>
   )
@@ -307,16 +308,20 @@ function MonthTrend({ months, index, onMonth }) {
 
 const LARGEST_COUNT = 5
 
-function LargestPayments({ userId, month }) {
+function LargestPayments({ userId, month, onSpendingSaved }) {
   const fetcher = useCallback(() => {
     const [start, end] = monthRange(month)
     return must(supabase.from('silver_transactions')
-      .select('id, merchant, merchant_is_person, amount, transaction_date, category')
+      .select('id, merchant, merchant_is_person, amount, spending_amount, transaction_date, category')
       .eq('user_id', userId).gte('transaction_date', start).lt('transaction_date', end)
-      .order('amount', { ascending: false }).order('id')
+      .order('spending_amount', { ascending: false }).order('id')
       .range(0, LARGEST_COUNT - 1))
   }, [userId, month])
   const list = useLoad(fetcher)
+  const reload = () => {
+    list.reload()
+    onSpendingSaved()
+  }
 
   return (
     <section className="card" aria-labelledby="largest-h">
@@ -343,7 +348,7 @@ function LargestPayments({ userId, month }) {
                   {r.transaction_date ? formatDay(r.transaction_date) : 'No date'} · {r.category || 'Unsure'}
                 </span>
               </span>
-              <span className={`num ${styles.largestAmount}`}>{formatINR(r.amount)}</span>
+              <div className={styles.largestAmount}><PaymentAmount payment={r} onSaved={reload} /></div>
             </li>
           ))}
         </ol>

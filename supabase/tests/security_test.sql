@@ -103,6 +103,45 @@ begin
         'A can see another user''s sync jobs';
 end $$;
 
+-- A spending edit preserves the payment and changes only its contribution to totals.
+do $$
+declare
+    v_id constant uuid := 'a2000000-0000-0000-0000-000000000001';
+    v_invalid numeric;
+begin
+    perform public.set_payment_spending(v_id, 25.50);
+    assert (select amount from public.silver_transactions where id = v_id) = 100,
+        'the bank payment changed';
+    assert (select spending_amount from public.silver_transactions where id = v_id) = 25.50,
+        'the spending edit was not saved';
+    assert (select total_amount from public.gold_monthly_summary where category = 'Food') = 65.50,
+        'the monthly category total should count only the personal share';
+
+    foreach v_invalid in array array[-1, 100.01, 12.345, 'NaN'::numeric, 'Infinity'::numeric] loop
+        begin
+            perform public.set_payment_spending(v_id, v_invalid);
+            raise exception 'invalid spending amount was accepted: %', v_invalid;
+        exception when sqlstate '22023' then null;
+        end;
+    end loop;
+
+    begin
+        perform public.set_payment_spending('b2000000-0000-0000-0000-000000000001', 1);
+        raise exception 'A edited B''s payment';
+    exception when sqlstate 'P0002' then null;
+    end;
+
+    perform public.set_payment_spending(v_id, 0);
+    assert (select total_amount from public.gold_monthly_summary where category = 'Food') = 40,
+        'zero must contribute nothing to spending';
+    assert (select txn_count from public.gold_monthly_summary where category = 'Food') = 2,
+        'zero must preserve the payment count';
+
+    perform public.set_payment_spending(v_id, null);
+    assert (select total_amount from public.gold_monthly_summary where category = 'Food') = 140,
+        'resetting should restore the original contribution';
+end $$;
+
 -- DATA-07 (2026-09-27): failed message ids are kept for the next sync, and
 -- only the backend writes them.
 do $$

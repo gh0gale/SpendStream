@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import CategoryChip from '../components/CategoryChip'
 import CategoryPicker from '../components/CategoryPicker'
+import PaymentAmount from '../components/PaymentAmount'
 import ResultNotice from '../components/ResultNotice'
 import { ErrorNotice, SkeletonRows } from '../components/States'
 import { useAuth } from '../lib/auth'
@@ -17,7 +18,7 @@ import { useSpendingData } from '../lib/spendingContext'
 import styles from './Transactions.module.css'
 
 const PAGE_SIZE = 50
-const COLUMNS = 'id, merchant, merchant_key, merchant_is_person, amount, transaction_date, category'
+const COLUMNS = 'id, merchant, merchant_key, merchant_is_person, amount, spending_amount, transaction_date, category'
 const SEARCH_DELAY_MS = 300
 const EXPORT_PAGE = 1000       // PostgREST returns at most this many rows per request
 const EXPORT_CAP = 5000        // newest payments in one file
@@ -32,8 +33,8 @@ function byDay(rows) {
   for (const r of rows) {
     const date = r.transaction_date || ''
     const last = days[days.length - 1]
-    if (last && last.date === date) { last.rows.push(r); last.total += Number(r.amount) }
-    else days.push({ date, rows: [r], total: Number(r.amount) })
+    if (last && last.date === date) { last.rows.push(r); last.total += Number(r.spending_amount) }
+    else days.push({ date, rows: [r], total: Number(r.spending_amount) })
   }
   return days
 }
@@ -45,7 +46,7 @@ export default function Transactions() {
   const month = params.get('month') || ''          // 'YYYY-MM' or '' for all
   const category = params.get('category') || ''    // a category, UNSURE, or '' for all
   const search = params.get('q') || ''             // part of a merchant name, or '' for all
-  const { months } = useSpendingData()
+  const { months, reload: reloadMonthlySpending } = useSpendingData()
 
   const [limit, setLimit] = useState(PAGE_SIZE)
   const [trace, setTrace] = useState(null)       // { id, key, before } after a correction moved rows
@@ -72,6 +73,10 @@ export default function Transactions() {
   ).order('transaction_date', { ascending: false, nullsFirst: false }).order('id').range(0, limit - 1)),
   [user.id, applyFilters, limit])
   const list = useLoad(fetcher)
+  const reloadSpending = () => {
+    list.reload()
+    reloadMonthlySpending()
+  }
   const rows = list.data?.rows ?? []
   const total = list.data?.count ?? 0
 
@@ -236,7 +241,9 @@ export default function Transactions() {
                         onClick={() => setPicking(r)}
                       />
                     </td>
-                    <td className={`amount num ${styles.amount}`}>{formatINR(r.amount, { paise: true })}</td>
+                    <td className={`amount num ${styles.amount}`}>
+                      <PaymentAmount payment={r} onSaved={reloadSpending} paise />
+                    </td>
                   </tr>
                 ))}
               </tbody>

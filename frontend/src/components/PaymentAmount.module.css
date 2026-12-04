@@ -1,0 +1,5 @@
+.amount { padding-inline: 0; font: inherit; }
+.original { display: block; }
+.form { display: grid; gap: 12px; text-align: start; white-space: normal; }
+.form h2 { overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }

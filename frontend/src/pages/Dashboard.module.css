@@ -60,7 +60,7 @@
 .largest li:first-child { border-top: 0; padding-top: 0; }
 .who { display: grid; min-width: 0; }
 .who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.largestAmount { font-weight: 600; }
+.largestAmount { font-weight: 600; text-align: end; }
 
 @media (max-width: 900px) {
   .grid { grid-template-columns: minmax(0, 1fr); }

@@ -16,7 +16,7 @@ export function useSpending(userId) {
       must(supabase.from('gold_monthly_summary')
         .select('month, category, total_amount, txn_count').eq('user_id', userId)),
       must(supabase.from('silver_transactions')
-        .select('amount, transaction_date').eq('user_id', userId)
+        .select('spending_amount, transaction_date').eq('user_id', userId)
         .eq('is_categorised', false).not('transaction_date', 'is', null)
         .range(0, UNSURE_ROW_CAP - 1)),
     ])
@@ -40,7 +40,7 @@ function groupByMonth(gold, unsure) {
   }
   for (const u of unsure) {
     const m = monthOf(`${u.transaction_date.slice(0, 7)}-01`)
-    m.unsure = { total: m.unsure.total + Number(u.amount), count: m.unsure.count + 1 }
+    m.unsure = { total: m.unsure.total + Number(u.spending_amount), count: m.unsure.count + 1 }
   }
   return [...byMonth.values()].sort((a, b) => b.month.localeCompare(a.month))
 }
