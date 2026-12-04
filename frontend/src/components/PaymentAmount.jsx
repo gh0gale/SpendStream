@@ -32,6 +32,13 @@ function SpendingEditor({ payment, merchant, onSaved, onClose }) {
   const inputId = useId()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
+  const [split, setSplit] = useState(false)
+  const [people, setPeople] = useState('2')
+  const [manualAmount, setManualAmount] = useState(String(payment.spending_amount))
+  const count = Number(people)
+  const validCount = Number.isSafeInteger(count) && count >= 2
+  const paidPaise = Math.round(Number(payment.amount) * 100)
+  const splitAmount = validCount ? Math.round(paidPaise / count) / 100 : null
 
   useEffect(() => {
     const dialog = dialogRef.current
@@ -59,19 +66,32 @@ function SpendingEditor({ payment, merchant, onSaved, onClose }) {
       onClick={e => { if (e.target === dialogRef.current && !saving) onClose() }}>
       <form className={styles.form} onSubmit={e => {
         e.preventDefault()
-        if (!saving) save(e.currentTarget.elements.share.valueAsNumber)
+        if (!saving && (!split || validCount)) save(split ? splitAmount : Number(manualAmount))
       }}>
         <h2 id={`${inputId}-title`}>Edit spending for {merchant}</h2>
         <p className="muted">Originally paid {formatINR(payment.amount, { paise: true })}</p>
-        <div className="field">
+        <label>
+          <input type="checkbox" checked={split} disabled={saving}
+            onChange={e => setSplit(e.target.checked)} /> Split equally
+        </label>
+        {split ? <div className="field" key="split">
+          <label htmlFor={inputId}>Number of people, including you</label>
+          <input id={inputId} className="input" type="number" inputMode="numeric"
+            min="2" step="1" required disabled={saving} value={people}
+            onChange={e => setPeople(e.target.value)} />
+          <p className="muted" aria-live="polite">
+            {validCount && `Your share is ${formatINR(splitAmount, { paise: true })}`}
+          </p>
+        </div> : <div className="field" key="manual">
           <label htmlFor={inputId}>Counts toward spending (₹)</label>
           <input id={inputId} name="share" className="input" type="number" inputMode="decimal"
-            min="0" max={payment.amount} step="0.01" defaultValue={payment.spending_amount}
+            min="0" max={payment.amount} step="0.01" value={manualAmount}
+            onChange={e => setManualAmount(e.target.value)}
             required autoFocus disabled={saving} />
-        </div>
+        </div>}
         {error && <p role="alert" className="help-error">{error}</p>}
         <div className={styles.actions}>
-          <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving' : 'Save'}</button>
+          <button type="submit" className="btn btn-primary" disabled={saving || (split && !validCount)}>{saving ? 'Saving' : 'Save'}</button>
           {payment.amount !== payment.spending_amount && (
             <button type="button" className="btn" onClick={() => save(null)} disabled={saving}>Use original amount</button>
           )}
