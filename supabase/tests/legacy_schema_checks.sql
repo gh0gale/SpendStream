@@ -56,3 +56,20 @@ begin
     raise notice 'legacy schema checks passed';
 end;
 $$;
+-- Use the same named arguments as PostgREST and verify the repaired legacy view.
+begin;
+update public.silver_transactions set amount = 4000
+ where id = 'd2000000-0000-0000-0000-000000000001';
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"44444444-4444-4444-4444-444444444444","role":"authenticated"}', true);
+do $$
+declare
+    payment constant uuid := 'd2000000-0000-0000-0000-000000000001';
+begin
+    perform public.set_payment_spending(p_silver_id => payment, p_amount => 925.25);
+    assert (select spending_amount from public.silver_transactions where id = payment) = 925.25;
+    perform public.set_payment_spending(p_silver_id => payment, p_amount => 800);
+    assert (select amount = 4000 and spending_amount = 800 from public.silver_transactions where id = payment);
+    assert (select total_amount = 800 and txn_count = 1 from public.gold_monthly_summary where category = 'Food');
+end $$;
+rollback;

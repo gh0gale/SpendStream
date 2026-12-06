@@ -48,7 +48,12 @@ docker exec "$NAME" $PSQL -d backfill_test \
 # 3. A project created before 2026-09-15: hand-made tables, baseline skipped
 set -- -f /supabase/tests/local_auth_stub.sql -f /supabase/tests/legacy_schema_seed.sql
 for f in "$ROOT"/supabase/migrations/*.sql; do
-    case "$(basename "$f")" in *_baseline_schema.sql) continue ;; esac
+    case "$(basename "$f")" in
+        *_baseline_schema.sql) continue ;;
+        *_restore_payment_spending_rpc.sql)
+            # Reproduce the deployed schema with spending columns but no save RPC.
+            set -- "$@" -c "drop function public.set_payment_spending(uuid, numeric)" ;;
+    esac
     set -- "$@" -f "/supabase/migrations/$(basename "$f")"
 done
 set -- "$@" -f /supabase/tests/legacy_schema_checks.sql
